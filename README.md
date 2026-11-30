@@ -38,6 +38,7 @@ The purpose is simple: **make a little space for movement during a day at the co
 | Pause and resume | Pauses a desk countdown and preserves its remaining time. |
 | Start a walk early | Begins a break before the desk timer finishes. |
 | Inactivity detection | Marks a working session as away after the configured time without input. |
+| Hourly check-ins | A separate feature with its own menu bar timer: a bell at every clock hour, and minutes until you confirm count as lost time. |
 | Login startup | Can launch automatically when you log in to your Mac. |
 | Independent devices | Keeps each Mac's timer and settings local to that device. |
 
@@ -52,6 +53,22 @@ The current version has been built and inspected on an Apple silicon Mac Mini. I
 3. Look for the walking icon in the menu bar. Confirm **I'm at my desk** (or press Enter) to start.
 
 The first build can take a minute. The launcher installs the app at `~/Applications/Take a Walk.app` to keep it outside iCloud and give login startup a stable location. Later, open that app directly; rebuilding isn't necessary unless the source changed. Quit the running app before rebuilding it after a source update.
+
+## Hourly check-ins (separate feature)
+
+Hourly check-ins are separate from the walk reminder. They have their own **timer icon** in the menu bar, their own menu, their own bell and their own saved session. They never change or pause the desk and walk timer.
+
+Choose **Start Work Hours** from the timer icon. At every clock hour (6:00, 7:00…) a bell rings and the menu bar shows **Check in +mm:ss**. The time until you check in, from the menu or by tapping the Hour Buddy, is subtracted from your worked time. Confirm at 6:07 and the 5–6 hour counts 53 minutes, with 7 lost. If the Mac sleeps through several hours, every minute since the first missed hour is lost. The menu shows worked and lost totals, and **End Work Hours** freezes them. **Ring at Check-ins** turns the bell on or off, and sessions survive relaunching the app.
+
+### Hour Buddy
+
+A floating cartoon character keeps the hour visible: its round body is the timer, and the orange fill shrinks toward the next check-in. It stays above other apps, including full-screen ones. Drag it anywhere and it remembers where you put it.
+
+- **Asleep** when work hours are off. Tap it to start.
+- **Happy** while the hour runs, with the time left underneath.
+- **Wide-eyed and hopping** when a check-in is due, counting up the lost time. Tap it to check in. With Reduce Motion on, it doesn't hop.
+
+To hide it, click its **×**, right-click it and choose **Hide Hour Buddy**, or untick **Show Hour Buddy** in the timer menu. It's designed for creative people with ADHD, for whom seeing time pass helps more than a hidden countdown.
 
 ## Your rhythm
 
@@ -133,9 +150,9 @@ The timer state machine is in `Sources/WalkCore`; the generated bell and its pla
 
 | Location | Purpose |
 | --- | --- |
-| `Sources/WalkCore/` | Desk/walk timer state machine and settings. |
+| `Sources/WalkCore/` | Desk/walk timer state machine, settings, and the hourly check-in tracker (`WorkHours`). |
 | `Sources/ReminderAudio/` | Generated bell and its one-minute playback lifecycle. |
-| `Sources/TakeAWalk/` | Native windows, menu bar controls, and macOS integrations. |
+| `Sources/TakeAWalk/` | Native windows, menu bar controls, macOS integrations, and the separate work-hours feature (`WorkHoursController`, `HourBuddy`). |
 | `Tests/WalkCoreTests/` | Deterministic checks for timer and audio behavior. |
 | `Resources/` | App metadata, icon assets, and original logo reference. |
 | `scripts/build.sh` | Builds, packages, locally signs, and installs the app. |
@@ -145,7 +162,7 @@ The timer state machine is in `Sources/WalkCore`; the generated bell and its pla
 
 ### Automated checks
 
-Run `./scripts/test.sh` to execute the current **19 checks**. They cover explicit desk confirmation, timer deadlines, walk and return behavior, inactivity, pause/resume, sleep handling, settings changes, audio decoding, the 60-second ringing cutoff, early cancellation, player lifetime, and playback failures. The executable test harness works with Command Line Tools alone.
+Run `./scripts/test.sh` to execute the current **25 checks**. They cover hourly check-ins (clock-hour scheduling, late and missed check-ins, stopping, persistence), explicit desk confirmation, timer deadlines, walk and return behavior, inactivity, pause/resume, sleep handling, settings changes, audio decoding, the 60-second ringing cutoff, early cancellation, player lifetime, and playback failures. The executable test harness works with Command Line Tools alone.
 
 ## App icon
 
