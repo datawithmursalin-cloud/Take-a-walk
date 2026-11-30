@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var systemSleeping = false
     private var lastTick = Date()
     private var isPreview = false
+    /// Hourly check-ins are a separate feature with their own menu bar item.
+    private var workHours: WorkHoursController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Keep a UI preview isolated from real preferences and login registration.
@@ -37,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               soundEnabled: stored.soundEnabled))
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        workHours = WorkHoursController(isPreview: isPreview)
         statusItem.button?.image = NSImage(systemSymbolName: "figure.walk", accessibilityDescription: "Take a Walk")
         statusItem.button?.imagePosition = .imageLeading
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -221,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
     @objc private func quit() { alarm.stop(); NSApp.terminate(nil) }
-    func applicationWillTerminate(_ notification: Notification) { alarm.stop() }
+    func applicationWillTerminate(_ notification: Notification) { alarm.stop(); workHours?.shutdown() }
     func menuWillOpen(_ menu: NSMenu) { refresh() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showReminder()

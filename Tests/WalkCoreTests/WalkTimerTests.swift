@@ -175,7 +175,13 @@ struct WalkCoreChecks {
             ("Restarted alarm gets a full minute", restartingAnAlarmGetsItsOwnFullMinute),
             ("Failed playback is reported", failedAudioStartIsReportedWithoutClaimingToRing),
             ("Interrupted playback is cleaned up", interruptedAudioIsReportedAndCleanedUp),
-            ("Bell decodes as non-silent audio", generatedBellDecodesAsTwoSecondsOfNonSilentAudio)
+            ("Bell decodes as non-silent audio", generatedBellDecodesAsTwoSecondsOfNonSilentAudio),
+            ("First check-in is the next clock hour", firstCheckInIsTheNextClockHour),
+            ("Late check-in deducts the delay", lateCheckInDeductsTheDelay),
+            ("Missed hours keep deducting", missedHoursKeepDeductingUntilConfirmed),
+            ("Stopping freezes totals", stoppingFreezesTotalsAndCountsPendingLoss),
+            ("Check-in only counts when due", checkInOnlyCountsWhenDue),
+            ("Work session survives encoding", sessionSurvivesEncoding)
         ]
         for (name, test) in tests {
             test()
