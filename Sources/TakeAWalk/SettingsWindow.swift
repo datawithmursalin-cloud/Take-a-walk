@@ -1,118 +1,130 @@
 import AppKit
 import WalkCore
 
+/// Every change applies at once; there is no Save button.
 @MainActor
-final class SettingsWindow {
-    let window = Theme.window(title: "Take a Walk Settings", width: 440, height: 555)
-    private let desk = NSTextField(string: "30")
-    private let walk = NSTextField(string: "10")
-    private let away = NSTextField(string: "10")
-    private let sound = NSButton(checkboxWithTitle: "Play reminder sounds", target: nil, action: nil)
-    private let testSound = NSButton(title: "Test ringing", target: nil, action: nil)
-    private let audioStatus = Theme.label("", size: 12, color: Theme.muted)
-    private let login = NSButton(checkboxWithTitle: "Start when I log in to this Mac", target: nil, action: nil)
-    private let status = Theme.label("", size: 12, color: Theme.muted)
-    private let validation = Theme.label("", size: 12, color: Theme.orange)
-    var onSave: ((WalkSettings, Bool) -> Void)?
+final class SettingsWindow: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    private let desk = NSTextField(string: "")
+    private let walk = NSTextField(string: "")
+    private let away = NSTextField(string: "")
+    private let sound = NSSwitch()
+    private let testSound = NSButton(title: "Test", target: nil, action: nil)
+    private let audioProblem = Theme.label("", size: 11, color: .secondaryLabelColor)
+    private let camera = NSSwitch()
+    private let cameraStatus = Theme.label("", size: 11, color: .secondaryLabelColor)
+    private let login = NSSwitch()
+    private let loginProblem = NSButton(title: "", target: nil, action: nil)
+    private var settings = WalkSettings()
+    var onSave: ((WalkSettings, Bool, Bool) -> Void)?
     var onOpenLoginSettings: (() -> Void)?
     var onTestSound: (() -> Void)?
 
-    init() {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = window.contentView!
-        content.addSubview(stack)
-        let title = Theme.label("Make it your rhythm.", size: 24, weight: .bold)
-        title.alignment = .left
-        stack.addArrangedSubview(title)
-        for (name, field, range) in [("Desk timer", desk, "1–240 min"),
-                                      ("Walk time", walk, "1–60 min"),
-                                      ("Mark away after", away, "1–120 min")] {
-            let label = Theme.label(name, size: 14)
-            label.alignment = .left
-            label.widthAnchor.constraint(equalToConstant: 155).isActive = true
-            field.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
-            field.alignment = .center
-            field.widthAnchor.constraint(equalToConstant: 60).isActive = true
-            field.setAccessibilityLabel(name + " in minutes")
-            let units = Theme.label(range, size: 11, color: Theme.muted)
-            let row = NSStackView(views: [label, field, units])
-            row.spacing = 10
-            stack.addArrangedSubview(row)
+    override init() {
+        func row(_ title: String, _ controls: NSView...) -> NSStackView {
+            let name = NSTextField(labelWithString: title)
+            let row = NSStackView(views: [name, NSView()] + controls)
+            row.spacing = 8
+            controls.last?.setAccessibilityLabel(title)
+            return row
         }
-        sound.contentTintColor = Theme.white
-        login.contentTintColor = Theme.white
+        func minutes(_ title: String, _ field: NSTextField, _ range: String) -> NSStackView {
+            field.alignment = .right
+            field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+            field.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            field.toolTip = range + " minutes"
+            let unit = NSTextField(labelWithString: "min")
+            unit.textColor = .secondaryLabelColor
+            let line = row(title, field, unit)
+            field.setAccessibilityLabel("\(title), \(range) minutes")
+            return line
+        }
+        let away = minutes("Away after", self.away, "1–120")
+        let login = row("Open at login", self.login)
+        let stack = NSStackView(views: [
+            minutes("Desk", desk, "1–240"), minutes("Walk", walk, "1–60"), away,
+            row("Sound", testSound, sound), audioProblem,
+            row("Webcam", camera), cameraStatus,
+            login, loginProblem
+        ])
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.setCustomSpacing(28, after: away)
+        stack.setCustomSpacing(4, after: stack.views[5])
+        window = Theme.window(title: "Settings", width: 320, top: 48, stack: stack)
+        super.init()
+        window.delegate = self
+        for view in stack.views { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for control in [desk, walk, self.away, sound, camera, self.login] as [NSControl] {
+            control.target = self
+            control.action = #selector(apply)
+        }
+        testSound.isBordered = false
+        testSound.contentTintColor = .secondaryLabelColor
         testSound.target = self
         testSound.action = #selector(toggleTestSound)
-        testSound.bezelStyle = .rounded
-        let soundRow = NSStackView(views: [sound, testSound])
-        soundRow.spacing = 16
-        stack.addArrangedSubview(soundRow)
-        audioStatus.alignment = .left
-        stack.addArrangedSubview(audioStatus)
-        stack.addArrangedSubview(login)
-        status.alignment = .left
-        stack.addArrangedSubview(status)
-        let systemSettings = NSButton(title: "Open macOS Login Items…", target: self, action: #selector(openLoginSettings))
-        systemSettings.bezelStyle = .inline
-        stack.addArrangedSubview(systemSettings)
-        let note = Theme.label("Changing the desk duration restarts a running desk timer. Settings stay on this Mac.", size: 12, color: Theme.muted)
-        note.alignment = .left
-        stack.addArrangedSubview(note)
-        validation.alignment = .left
-        stack.addArrangedSubview(validation)
-        let save = ActionButton(title: "Save settings", target: self, action: #selector(saveSettings))
-        save.keyEquivalent = "\r"
-        stack.addArrangedSubview(save)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 32),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -32),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 42),
-            status.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            audioStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            note.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            validation.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            save.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            save.heightAnchor.constraint(equalToConstant: 44)
-        ])
+        loginProblem.isBordered = false
+        loginProblem.font = .systemFont(ofSize: 11)
+        loginProblem.alignment = .left
+        loginProblem.contentTintColor = .secondaryLabelColor
+        loginProblem.target = self
+        loginProblem.action = #selector(openLoginSettings)
+        audioProblem.isHidden = true
+        loginProblem.isHidden = true
     }
 
     func updateAudioStatus(isRinging: Bool, error: String?) {
-        testSound.title = isRinging ? "Stop ringing" : "Test ringing"
-        audioStatus.stringValue = error ?? (isRinging
-            ? "Ringing for up to 1 minute. Click Stop ringing to silence it."
-            : "Repeats for up to 1 minute. Uses your Mac's output volume.")
-        audioStatus.textColor = error == nil ? Theme.muted : Theme.orange
+        testSound.title = isRinging ? "Stop" : "Test"
+        audioProblem.stringValue = error ?? ""
+        audioProblem.isHidden = error == nil
+        Theme.fit(window)
     }
 
-    @objc private func toggleTestSound() { onTestSound?() }
+    func updateCameraStatus(_ text: String?) {
+        cameraStatus.stringValue = text ?? "Takes short looks to notice you getting up or sitting down. Video never leaves this Mac."
+        Theme.fit(window)
+    }
 
-    func show(settings: WalkSettings, loginWanted: Bool, loginStatus: String) {
+    /// `problem` explains why login startup isn't working; clicking it opens System Settings.
+    func updateLoginStatus(_ problem: String?) {
+        loginProblem.title = problem ?? ""
+        loginProblem.isHidden = problem == nil
+        Theme.fit(window)
+    }
+
+    func show(settings: WalkSettings, loginWanted: Bool, cameraWanted: Bool) {
+        self.settings = settings
+        fillMinutes()
+        sound.state = settings.soundEnabled ? .on : .off
+        login.state = loginWanted ? .on : .off
+        camera.state = cameraWanted ? .on : .off
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(nil)
+    }
+
+    private func fillMinutes() {
         desk.stringValue = String(settings.deskMinutes)
         walk.stringValue = String(settings.walkMinutes)
         away.stringValue = String(settings.awayMinutes)
-        sound.state = settings.soundEnabled ? .on : .off
-        login.state = loginWanted ? .on : .off
-        status.stringValue = loginStatus
-        validation.stringValue = ""
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func openLoginSettings() { onOpenLoginSettings?() }
-
-    @objc private func saveSettings() {
-        guard let deskValue = Int(desk.stringValue.trimmingCharacters(in: .whitespaces)), (1...240).contains(deskValue),
-              let walkValue = Int(walk.stringValue.trimmingCharacters(in: .whitespaces)), (1...60).contains(walkValue),
-              let awayValue = Int(away.stringValue.trimmingCharacters(in: .whitespaces)), (1...120).contains(awayValue) else {
-            validation.stringValue = "Enter whole minutes within the ranges shown above."
-            return
+    /// Anything that isn't a number is put back; `WalkSettings` keeps numbers in range.
+    @objc private func apply() {
+        func minutes(_ field: NSTextField, _ current: Int) -> Int {
+            Int(field.stringValue.trimmingCharacters(in: .whitespaces)) ?? current
         }
-        onSave?(WalkSettings(deskMinutes: deskValue, walkMinutes: walkValue,
-                             awayMinutes: awayValue, soundEnabled: sound.state == .on), login.state == .on)
-        window.orderOut(nil)
+        settings = WalkSettings(deskMinutes: minutes(desk, settings.deskMinutes),
+                                walkMinutes: minutes(walk, settings.walkMinutes),
+                                awayMinutes: minutes(away, settings.awayMinutes),
+                                soundEnabled: sound.state == .on)
+        fillMinutes()
+        onSave?(settings, login.state == .on, camera.state == .on)
     }
+
+    /// Finishes a number still being typed when the window closes.
+    func windowWillClose(_ notification: Notification) { window.makeFirstResponder(nil) }
+
+    @objc private func toggleTestSound() { onTestSound?() }
+    @objc private func openLoginSettings() { onOpenLoginSettings?() }
 }

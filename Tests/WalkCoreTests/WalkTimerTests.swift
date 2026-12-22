@@ -181,7 +181,23 @@ struct WalkCoreChecks {
             ("Missed hours keep deducting", missedHoursKeepDeductingUntilConfirmed),
             ("Stopping freezes totals", stoppingFreezesTotalsAndCountsPendingLoss),
             ("Check-in only counts when due", checkInOnlyCountsWhenDue),
-            ("Work session survives encoding", sessionSurvivesEncoding)
+            ("Work session survives encoding", sessionSurvivesEncoding),
+            ("Sitting down confirms the desk", sittingDownConfirmsAfterFiveSeconds),
+            ("Starting a walk while seated is not a return", startingAWalkWhileSeatedIsNotAReturn),
+            ("Getting up after a reminder starts the walk", gettingUpAfterAReminderStartsTheWalk),
+            ("Short trips keep the desk timer", shortTripsKeepTheDeskTimer),
+            ("Confirming by hand outlasts a blind camera", confirmingByHandOutlastsABlindCamera),
+            ("A camera that cannot see changes nothing", aCameraThatCannotSeeChangesNothing),
+            ("Frames read as person, empty chair or too dark", framesReadAsPersonEmptyChairOrTooDark),
+            ("Desk timer freezes while the chair is empty", deskTimerFreezesWhileTheChairIsEmpty),
+            ("Only typing outweighs an empty chair", onlyTypingOutweighsAnEmptyChair),
+            ("A frozen timer never rings and pauses correctly", aFrozenTimerNeverRingsAndPausesCorrectly),
+            ("Sitting log records each sitting and getting up", sittingLogRecordsEachSittingAndGettingUp),
+            ("Glimpses and passers-by are ignored", glimpsesAndPassersByAreIgnored),
+            ("Sitting past midnight is split between days", sittingPastMidnightIsSplitBetweenDays),
+            ("Sitting log survives encoding and forgets after a year", sittingLogSurvivesEncodingAndForgetsAfterAYear),
+            ("Camera rests between looks and still notices everything", cameraRestsBetweenLooksAndStillNoticesEverything),
+            ("Confirming by hand is not undone by an old look", confirmingByHandIsNotUndoneByAnOldLook)
         ]
         for (name, test) in tests {
             test()

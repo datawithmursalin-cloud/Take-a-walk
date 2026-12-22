@@ -3,7 +3,7 @@ import ReminderAudio
 import WalkCore
 
 /// Hourly check-ins, kept fully separate from the walk reminder: its own menu bar
-/// item, menu, bell, Hour Buddy and saved state. It never touches the walk timer.
+/// item, menu, bell, floating ring and saved state. It never touches the walk timer.
 @MainActor
 final class WorkHoursController: NSObject, NSMenuDelegate {
     private var hours = WorkHours()
@@ -14,11 +14,12 @@ final class WorkHoursController: NSObject, NSMenuDelegate {
     private let summaryItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var checkInItem: NSMenuItem!
     private var workItem: NSMenuItem!
-    private var buddyItem: NSMenuItem!
+    private var ringItem: NSMenuItem!
     private var bellItem: NSMenuItem!
     private var stopItem: NSMenuItem!
     private let alarm = ReminderAlarm()
-    private let buddy = HourBuddy()
+    private var ring: HourRing!
+    private var ringWanted = true
     private var ticker: Timer?
 
     init(isPreview: Bool) {
@@ -35,26 +36,24 @@ final class WorkHoursController: NSObject, NSMenuDelegate {
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         menu.delegate = self
         menu.autoenablesItems = false
-        checkInItem = add("Check In: Still Working", #selector(checkIn))
-        workItem = add("Start Work Hours", #selector(toggleWorkHours))
-        menu.addItem(.separator())
+        // Only what applies right now is visible.
         summaryItem.isEnabled = false
         menu.addItem(summaryItem)
-        menu.addItem(.separator())
-        buddyItem = add("Show Hour Buddy", #selector(toggleBuddy))
-        bellItem = add("Ring at Check-ins", #selector(toggleBell))
+        checkInItem = add("Check In", #selector(checkIn))
         stopItem = add("Stop Ringing", #selector(stopRinging))
+        workItem = add("Start Work Hours", #selector(toggleWorkHours))
+        menu.addItem(.separator())
+        ringItem = add("Floating Timer", #selector(toggleRing))
+        bellItem = add("Ring Every Hour", #selector(toggleBell))
         statusItem.menu = menu
 
         alarm.onChange = { [weak self] in self?.refresh() }
-        buddy.onTap = { [weak self] in
-            guard let self else { return }
-            if self.hours.isOverdue { self.checkIn() } else if !self.hours.isActive { self.toggleWorkHours() }
-        }
-        buddy.onHide = { [weak self] in self?.setBuddyVisible(false) }
+        ringWanted = isPreview || defaults.bool(forKey: "showHourBuddy")
+        ring = HourRing(onTap: { [weak self] in
+            if self?.hours.isOverdue == true { self?.checkIn() }
+        }, onHide: { [weak self] in self?.toggleRing() })
 
         if isPreview { applyPreview() }
-        buddy.setVisible(isPreview || defaults.bool(forKey: "showHourBuddy"))
         ticker = Timer(timeInterval: 1, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
         RunLoop.main.add(ticker!, forMode: .common)
         refresh()
@@ -80,9 +79,10 @@ final class WorkHoursController: NSObject, NSMenuDelegate {
 
     private func refresh() {
         let now = Date()
-        buddy.render(hours, now: now)
-        if hours.isOverdue, let since = hours.overdueSince {
-            statusItem.button?.title = " Check in +" + Self.clock(now.timeIntervalSince(since))
+        ring.render(hours, now: now)
+        ring.setVisible(ringWanted && hours.isActive)
+        if hours.isOverdue {
+            statusItem.button?.title = " Check in"
         } else if hours.isActive, let next = hours.nextCheckIn {
             statusItem.button?.title = " " + Self.clock(next.timeIntervalSince(now))
         } else {
@@ -90,16 +90,18 @@ final class WorkHoursController: NSObject, NSMenuDelegate {
         }
         if hours.isActive || hours.endedAt != nil {
             let label = hours.isActive ? "Today" : "Last session"
-            summaryItem.title = "\(label): \(Self.duration(hours.workedSeconds(now: now))) worked · \(Self.duration(hours.lostSeconds(now: now))) lost"
+            summaryItem.title = "\(label): \(Self.duration(hours.workedSeconds(now: now))) worked, \(Self.duration(hours.lostSeconds(now: now))) lost"
         } else {
             summaryItem.title = "Work hours are off"
         }
+        summaryItem.isHidden = !hours.isActive && hours.endedAt == nil
+        statusItem.button?.appearsDisabled = !hours.isActive
         statusItem.button?.setAccessibilityLabel("Work hours. " + summaryItem.title)
         workItem.title = hours.isActive ? "End Work Hours" : "Start Work Hours"
-        checkInItem.isEnabled = hours.isOverdue
-        buddyItem.state = buddy.panel.isVisible ? .on : .off
+        checkInItem.isHidden = !hours.isOverdue
+        ringItem.state = ringWanted ? .on : .off
         bellItem.state = defaults.bool(forKey: "checkInBell") ? .on : .off
-        stopItem.isEnabled = alarm.isRinging
+        stopItem.isHidden = !alarm.isRinging
     }
 
     func menuWillOpen(_ menu: NSMenu) { refresh() }
@@ -118,11 +120,9 @@ final class WorkHoursController: NSObject, NSMenuDelegate {
         refresh()
     }
 
-    @objc private func toggleBuddy() { setBuddyVisible(!buddy.panel.isVisible) }
-
-    private func setBuddyVisible(_ visible: Bool) {
-        buddy.setVisible(visible)
-        if !isPreview { defaults.set(visible, forKey: "showHourBuddy") }
+    @objc private func toggleRing() {
+        ringWanted.toggle()
+        if !isPreview { defaults.set(ringWanted, forKey: "showHourBuddy") }
         refresh()
     }
 
@@ -140,13 +140,13 @@ final class WorkHoursController: NSObject, NSMenuDelegate {
         defaults.set(try? JSONEncoder().encode(hours), forKey: "workHours")
     }
 
-    /// `--hours buddy` shows a running hour; `--hours checkin` shows a due check-in.
+    /// `--hours running` shows a running hour; `--hours checkin` shows a due check-in.
     private func applyPreview() {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--hours"), index + 1 < args.count else { return }
         let now = Date()
         switch args[index + 1] {
-        case "buddy": hours.start(now: now.addingTimeInterval(-60))
+        case "running": hours.start(now: now.addingTimeInterval(-60))
         case "checkin": hours.start(now: now.addingTimeInterval(-4000)); _ = hours.tick(now: now)
         default: break
         }

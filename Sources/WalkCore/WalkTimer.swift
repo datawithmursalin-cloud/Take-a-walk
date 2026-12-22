@@ -26,6 +26,8 @@ public struct WalkTimer: Sendable {
 
     public private(set) var phase: Phase = .awaitingDesk
     public private(set) var settings: WalkSettings
+    /// Since when the chair has been empty. The desk countdown stands still until it isn't.
+    public private(set) var awaySince: Date?
     private var deadline: Date?
     private var pausedRemaining: TimeInterval = 0
     private var deskPromptSent = false
@@ -53,7 +55,7 @@ public struct WalkTimer: Sendable {
                 return .confirmDesk
             }
         case .working:
-            if let deadline, now >= deadline {
+            if awaySince == nil, let deadline, now >= deadline {
                 phase = .walkDue
                 self.deadline = nil
                 return .walkReminder
@@ -79,19 +81,33 @@ public struct WalkTimer: Sendable {
     public mutating func startWalk(now: Date) {
         guard phase == .working || phase == .walkDue else { return }
         phase = .walking
+        awaySince = nil
         deadline = now.addingTimeInterval(Double(settings.walkMinutes * 60))
     }
 
     public mutating func markAway() {
         guard phase == .working || phase == .walkDue || phase == .awaitingDesk || phase == .away else { return }
         phase = .away
+        awaySince = nil
         deadline = nil
         deskPromptSent = false
     }
 
+    /// Freezes the desk countdown at the moment the chair emptied; nil lets it run on.
+    public mutating func setAway(since: Date?, now: Date) {
+        guard phase == .working else { return }
+        if let since {
+            awaySince = awaySince ?? since
+        } else if let left = awaySince {
+            deadline = deadline?.addingTimeInterval(now.timeIntervalSince(left))
+            awaySince = nil
+        }
+    }
+
     public mutating func pause(now: Date) {
         guard phase == .working else { return }
-        pausedRemaining = max(0, deadline?.timeIntervalSince(now) ?? 0)
+        pausedRemaining = max(0, deadline?.timeIntervalSince(awaySince ?? now) ?? 0)
+        awaySince = nil
         deadline = nil
         phase = .paused
     }
@@ -109,13 +125,14 @@ public struct WalkTimer: Sendable {
         self.settings = settings
         if phase == .working, durationChanged {
             deadline = now.addingTimeInterval(Double(settings.deskMinutes * 60))
+            if awaySince != nil { awaySince = now }
         }
     }
 
     public func remainingSeconds(now: Date) -> Int {
         if phase == .paused { return Int(ceil(pausedRemaining)) }
         guard let deadline else { return 0 }
-        return max(0, Int(ceil(deadline.timeIntervalSince(now))))
+        return max(0, Int(ceil(deadline.timeIntervalSince(awaySince ?? now))))
     }
 
     public func countdown(now: Date) -> String {

@@ -35,6 +35,17 @@ fi
 # attributes are prohibited by codesign; remove them only from generated output.
 xattr -rd com.apple.FinderInfo "$app_dir" 2>/dev/null || true
 xattr -rd com.apple.ResourceFork "$app_dir" 2>/dev/null || true
-codesign --force --sign - --identifier "$bundle_id" "$app_dir"
+entitlements="$project_dir/Resources/TakeAWalk.entitlements"
+codesign --force --sign - --options runtime --entitlements "$entitlements" --identifier "$bundle_id" "$app_dir"
 codesign --verify --deep --strict "$app_dir"
+# The app can use the webcam, so never deliver a copy that other programs could
+# load code into (hardened runtime) or that could go online (sandbox).
+signed="$(codesign -d --entitlements - --xml "$app_dir" 2>/dev/null | plutil -convert xml1 -o - -)"
+flags="$(codesign -dv "$app_dir" 2>&1)"
+if [[ "$flags" != *"(adhoc,runtime)"* || "$signed" != *com.apple.security.app-sandbox* ||
+      "$signed" == *com.apple.security.network* || "$signed" == *com.apple.security.cs.* ||
+      "$signed" == *com.apple.security.get-task-allow* ]]; then
+    printf 'Security check failed: %s is not locked down. Do not open it.\n' "$app_dir" >&2
+    exit 1
+fi
 printf '\nBuilt: %s\n' "$app_dir"

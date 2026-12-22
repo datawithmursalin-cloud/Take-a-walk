@@ -10,13 +10,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var ticker: Timer?
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
-    private let summaryItem = NSMenuItem(title: "Waiting for your desk confirmation", action: nil, keyEquivalent: "")
     private var pauseItem: NSMenuItem!
     private var walkItem: NSMenuItem!
     private var deskItem: NSMenuItem!
-    private var loginItem: NSMenuItem!
     private var stopSoundItem: NSMenuItem!
     private let alarm = ReminderAlarm()
+    private let camera = DeskCamera()
+    private var presence = DeskPresence()
+    private var sittingLog = SittingLog()
+    private var logSavedAt = Date.distantPast
+    private let statistics = StatisticsWindow()
     private let reminder = ReminderWindow()
     private let preferences = SettingsWindow()
     private let defaults = UserDefaults.standard
@@ -38,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               walkMinutes: stored.walkMinutes, awayMinutes: stored.awayMinutes,
                               soundEnabled: stored.soundEnabled))
         }
+        if !isPreview, let data = defaults.data(forKey: "sittingLog"),
+           let stored = try? JSONDecoder().decode(SittingLog.self, from: data) {
+            sittingLog = stored
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         workHours = WorkHoursController(isPreview: isPreview)
         statusItem.button?.image = NSImage(systemSymbolName: "figure.walk", accessibilityDescription: "Take a Walk")
@@ -45,38 +52,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         menu.delegate = self
         menu.autoenablesItems = false
+        // Only what applies right now is visible.
         walkItem = addItem("Start Walk Now", action: #selector(startWalk))
         deskItem = addItem("I'm Back on My Desk", action: #selector(confirmDesk))
+        stopSoundItem = addItem("Stop Ringing", action: #selector(stopRinging))
+        pauseItem = addItem("Pause", action: #selector(togglePause))
         menu.addItem(.separator())
-        summaryItem.isEnabled = false
-        menu.addItem(summaryItem)
-        menu.addItem(.separator())
-        addItem("Show Take a Walk", action: #selector(showReminder))
-        stopSoundItem = addItem("Stop ringing", action: #selector(stopRinging))
-        pauseItem = addItem("Pause desk timer", action: #selector(togglePause))
-        menu.addItem(.separator())
+        addItem("Statistics…", action: #selector(showStatistics))
         addItem("Settings…", action: #selector(showSettings), key: ",")
-        loginItem = addItem("", action: #selector(openLoginItems))
-        menu.addItem(.separator())
         addItem("Quit Take a Walk", action: #selector(quit), key: "q")
         statusItem.menu = menu
 
         reminder.onPrimary = { [weak self] in self?.primaryAction() }
-        reminder.onSettings = { [weak self] in self?.showSettings() }
         reminder.onSilence = { [weak self] in self?.alarm.stop() }
         alarm.onChange = { [weak self] in self?.refresh() }
         preferences.onTestSound = { [weak self] in
             guard let self else { return }
             if self.alarm.isRinging { self.alarm.stop() } else { self.alarm.start() }
         }
-        preferences.onSave = { [weak self] settings, loginWanted in
+        preferences.onSave = { [weak self] settings, loginWanted, cameraWanted in
             guard let self else { return }
             self.engine.updateSettings(settings, now: Date())
             if !settings.soundEnabled { self.alarm.stop() }
             if !self.isPreview {
                 self.defaults.set(try? JSONEncoder().encode(settings), forKey: "walkSettings")
-                self.defaults.set(loginWanted, forKey: "startAtLogin")
-                self.configureLogin(wanted: loginWanted)
+                self.defaults.set(cameraWanted, forKey: "useCamera")
+                // Other changes must not switch login startup back on after macOS turned it off.
+                if loginWanted != self.defaults.bool(forKey: "startAtLogin") {
+                    self.defaults.set(loginWanted, forKey: "startAtLogin")
+                    self.configureLogin(wanted: loginWanted)
+                }
             }
             self.refresh()
         }
@@ -115,7 +120,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastTick = now
         let previousPhase = engine.phase
         let anyInput = CGEventType(rawValue: UInt32.max)!
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
+        let inputIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
+        let keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        let seen = camera.reading
+        switch presence.update(seen, keyIdle: keyIdle, inputIdle: inputIdle, phase: engine.phase, now: now) {
+        case .satDown:
+            confirmDesk()
+        case .gotUp(let left):
+            alarm.stop()
+            engine.startWalk(now: left)
+            reminder.window.orderOut(nil)
+        case nil:
+            break
+        }
+        engine.setAway(since: presence.emptySince(now: now), now: now)
+        // Between looks, typing counts. Without a verdict from the camera, so does a running desk session.
+        let isSeated = seen == .present || (presence.reading == .present && keyIdle < 3)
+            || (presence.reading == .unknown && [.working, .walkDue].contains(engine.phase))
+        if isSeated, sittingLog.seated(at: now) || now.timeIntervalSince(logSavedAt) >= 60 {
+            saveSittingLog()
+        }
+        // While the camera can see, it decides who is away: 2 seconds is too short to
+        // mark you away and too long to ask whether you're back.
+        let idle = camera.isSettling || presence.reading != .unknown ? 2 : inputIdle
         if let event = engine.tick(now: now, idleSeconds: idle) {
             refresh()
             if event == .walkReminder || event == .walkFinished, engine.settings.soundEnabled { alarm.start() }
@@ -131,40 +158,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh() {
         let now = Date()
+        camera.setEnabled(!isPreview && defaults.bool(forKey: "useCamera") && !sessionInactive
+                          && !systemSleeping && engine.phase != .paused, looking: presence.wantsCamera)
+        preferences.updateCameraStatus(camera.status)
         reminder.render(engine, now: now)
         reminder.setRinging(alarm.isRinging)
         preferences.updateAudioStatus(isRinging: alarm.isRinging, error: alarm.errorMessage)
-        let state: String
+        preferences.updateLoginStatus(loginProblem)
+        if statistics.window.isVisible { statistics.update(sittingLog, now: now) }
+        let state: String, summary: String
         switch engine.phase {
-        case .awaitingDesk: state = "Ready"; summaryItem.title = "Waiting for desk confirmation"
-        case .away: state = "Away"; summaryItem.title = "Away · confirm when you're back"
-        case .working: state = engine.countdown(now: now); summaryItem.title = "Next walk in \(state)"
-        case .walkDue: state = "Walk"; summaryItem.title = "Time to take a walk"
-        case .walking: state = engine.countdown(now: now); summaryItem.title = "Walking · \(state) remaining"
-        case .breakFinished: state = "I'm back?"; summaryItem.title = "Walk finished · waiting for you"
-        case .paused: state = "Ⅱ " + engine.countdown(now: now); summaryItem.title = "Desk timer paused"
+        case .awaitingDesk: state = ""; summary = "Waiting for you to sit down"
+        case .away: state = ""; summary = "Away"
+        case .working:
+            state = engine.countdown(now: now)
+            summary = engine.awaySince == nil ? "Next walk in \(state)" : "Paused, your chair is empty"
+        case .walkDue: state = "Walk"; summary = "Time to take a walk"
+        case .walking: state = engine.countdown(now: now); summary = "Walking, \(state) left"
+        case .breakFinished: state = "Back?"; summary = "Walk finished"
+        case .paused: state = engine.countdown(now: now); summary = "Paused"
         }
-        statusItem.button?.title = " " + state
-        statusItem.button?.toolTip = "Take a Walk · " + summaryItem.title
-        statusItem.button?.setAccessibilityLabel("Take a Walk. " + summaryItem.title)
-        pauseItem.title = engine.phase == .paused ? "Resume desk timer" : "Pause desk timer"
-        pauseItem.isEnabled = engine.phase == .working || engine.phase == .paused
-        walkItem.isEnabled = engine.phase == .working || engine.phase == .walkDue
-        deskItem.isEnabled = [.awaitingDesk, .away, .walking, .breakFinished].contains(engine.phase)
-        stopSoundItem.isEnabled = alarm.isRinging
-        loginItem.title = loginStatus
+        statusItem.button?.title = state.isEmpty ? "" : " " + state
+        // Dimmed whenever no timer is running.
+        statusItem.button?.appearsDisabled = engine.awaySince != nil || [.awaitingDesk, .away, .paused].contains(engine.phase)
+        statusItem.button?.toolTip = summary
+        statusItem.button?.setAccessibilityLabel("Take a Walk. " + summary)
+        pauseItem.title = engine.phase == .paused ? "Resume" : "Pause"
+        pauseItem.isHidden = engine.phase != .working && engine.phase != .paused
+        walkItem.isHidden = engine.phase != .working && engine.phase != .walkDue
+        deskItem.isHidden = ![.awaitingDesk, .away, .walking, .breakFinished].contains(engine.phase)
+        stopSoundItem.isHidden = !alarm.isRinging
     }
 
-    private var loginStatus: String {
-        if isPreview { return "Preview · login startup unchanged" }
-        if let loginError { return "Login startup: \(loginError)" }
-        switch SMAppService.mainApp.status {
-        case .enabled: return "Start at login: on"
-        case .requiresApproval: return "Start at login: needs approval…"
-        case .notRegistered: return "Start at login: off"
-        case .notFound: return "Start at login: app not found"
-        @unknown default: return "Start at login: check System Settings…"
-        }
+    private var loginProblem: String? {
+        if let loginError { return loginError }
+        guard !isPreview, defaults.bool(forKey: "startAtLogin"), SMAppService.mainApp.status != .enabled else { return nil }
+        return "Allow this in System Settings…"
     }
 
     private func configureLogin(wanted: Bool) {
@@ -196,7 +225,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
-    @objc private func showReminder() { refresh(); reminder.show() }
     @objc private func startWalk() {
         alarm.stop()
         engine.startWalk(now: Date())
@@ -219,15 +247,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if engine.phase == .paused { engine.resume(now: Date()) } else { engine.pause(now: Date()) }
         refresh()
     }
-    @objc private func showSettings() {
-        preferences.show(settings: engine.settings, loginWanted: defaults.bool(forKey: "startAtLogin"), loginStatus: loginStatus)
+    private func saveSittingLog() {
+        defaults.set(try? JSONEncoder().encode(sittingLog), forKey: "sittingLog")
+        // A copy to open in Numbers or Excel; the app never reads it back.
+        let folder = URL.applicationSupportDirectory.appending(path: "Take a Walk")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? sittingLog.csv().write(to: folder.appending(path: "sittings.csv"), atomically: true, encoding: .utf8)
+        logSavedAt = Date()
     }
-    @objc private func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+    @objc private func showStatistics() {
+        statistics.update(sittingLog, now: Date())
+        statistics.show()
+    }
+    @objc private func showSettings() {
+        preferences.show(settings: engine.settings, loginWanted: defaults.bool(forKey: "startAtLogin"),
+                         cameraWanted: defaults.bool(forKey: "useCamera"))
+    }
     @objc private func quit() { alarm.stop(); NSApp.terminate(nil) }
-    func applicationWillTerminate(_ notification: Notification) { alarm.stop(); workHours?.shutdown() }
+    func applicationWillTerminate(_ notification: Notification) {
+        alarm.stop()
+        workHours?.shutdown()
+        if !isPreview { saveSittingLog() }
+    }
     func menuWillOpen(_ menu: NSMenu) { refresh() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showReminder()
+        refresh()
+        reminder.show()
         return true
     }
 
@@ -249,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func handleAbsence() {
         alarm.stop()
         engine.markAway()
+        presence = DeskPresence()
         reminder.window.orderOut(nil)
         refresh()
     }
