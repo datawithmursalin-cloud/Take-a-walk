@@ -95,11 +95,11 @@ func interruptedAudioIsReportedAndCleanedUp() {
     expect(alarm.errorMessage != nil)
 }
 
-func generatedBellDecodesAsTwoSecondsOfNonSilentAudio() {
+func generatedToneDecodesAsFourSecondsOfSoftAudio() {
     let data = ReminderTone.wavData()
     do {
         let decoded = try AVAudioPlayer(data: data)
-        expect(abs(decoded.duration - 2) < 0.001)
+        expect(abs(decoded.duration - 4) < 0.001)
         expect(decoded.numberOfChannels == 1)
         let pcm = Array(data.dropFirst(44))
         var peak = 0
@@ -107,7 +107,7 @@ func generatedBellDecodesAsTwoSecondsOfNonSilentAudio() {
             let sample = Int16(bitPattern: UInt16(pcm[index]) | UInt16(pcm[index + 1]) << 8)
             peak = max(peak, abs(Int(sample)))
         }
-        expect(peak > 10_000 && peak < Int(Int16.max))
+        expect(peak > 10_000 && peak < 20_000)
     } catch {
         expect(false)
     }

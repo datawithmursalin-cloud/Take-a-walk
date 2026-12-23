@@ -36,8 +36,9 @@ final class DeskCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let device else { return nil }
         switch latest?.reading {
         case nil where isSettling: return "Starting \(device.localizedName)…"
-        case .present: return "\(device.localizedName) last saw you at your desk."
-        case .absent: return "\(device.localizedName) last saw an empty chair."
+        case .sitting: return "\(device.localizedName) last saw you sitting."
+        case .standing: return "\(device.localizedName) last saw you standing."
+        case .away: return "\(device.localizedName) last saw nobody."
         default: return "\(device.localizedName) can't see. Check the light and the lens cover."
         }
     }
@@ -109,15 +110,26 @@ final class DeskCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         guard !lastChecked.isNumeric || abs((time - lastChecked).seconds) >= 1,
               let image = CMSampleBufferGetImageBuffer(buffer) else { return }
         lastChecked = time
-        let face = VNDetectFaceRectanglesRequest()
+        let faces = VNDetectFaceLandmarksRequest()
         let body = VNDetectHumanRectanglesRequest()
-        let checked = (try? VNImageRequestHandler(cvPixelBuffer: image).perform([face, body])) != nil
+        let checked = (try? VNImageRequestHandler(cvPixelBuffer: image).perform([faces, body])) != nil
+        let face = faces.results?.max { $0.boundingBox.height < $1.boundingBox.height }
         let reading = !checked ? .unknown : DeskPresence.reading(
-            faceHeight: face.results?.map { Double($0.boundingBox.height) }.max() ?? 0,
+            faceHeight: Double(face?.boundingBox.height ?? 0),
+            seesEyes: face.map(Self.seesEyes) ?? false,
             bodyHeight: body.results?.map { Double($0.boundingBox.height) }.max() ?? 0,
             brightness: Self.brightness(of: image))
         Task { @MainActor in
             if self.session != nil { self.latest = (reading, Date()) }
+        }
+    }
+
+    /// Vision also guesses where eyes would be outside the picture; those don't count.
+    nonisolated private static func seesEyes(_ face: VNFaceObservation) -> Bool {
+        let picture = CGRect(x: 0, y: 0, width: 1, height: 1)
+        return [face.landmarks?.leftEye, face.landmarks?.rightEye].contains { eye in
+            guard let points = eye?.pointsInImage(imageSize: picture.size), !points.isEmpty else { return false }
+            return points.allSatisfy(picture.contains)
         }
     }
 

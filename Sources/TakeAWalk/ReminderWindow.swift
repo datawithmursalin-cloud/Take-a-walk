@@ -48,13 +48,15 @@ final class ReminderWindow: NSObject, NSWindowDelegate {
     func render(_ timer: WalkTimer, now: Date) {
         let minutes = timer.settings.walkMinutes
         let (message, note, action): (String, String, String)
+        let clock = WalkTimer.clock(timer.elapsed(now: now))
         switch timer.phase {
-        case .awaitingDesk, .away: (message, note, action) = ("Back at your desk?", "", "I'm back")
-        case .working: (message, note, action) = (timer.countdown(now: now), timer.awaySince == nil ? "until your next walk" : "Paused, your chair is empty", "Walk now")
-        case .walkDue: (message, note, action) = ("Time for a walk", minutes == 1 ? "1 minute" : "\(minutes) minutes", "Start walk")
-        case .walking: (message, note, action) = (timer.countdown(now: now), "left in your walk", "I'm back")
-        case .breakFinished: (message, note, action) = ("Your walk is over", "", "I'm back")
-        case .paused: (message, note, action) = (timer.countdown(now: now), "Paused", "Resume")
+        case .awaitingDesk: (message, note, action) = ("Back at your desk?", "", "I'm back")
+        case .away: (message, note, action) = ("Back at your desk?", "Away for \(clock)", "I'm back")
+        case .working: (message, note, action) = (clock, timer.awaySince == nil ? "sitting" : "Paused while you're up", "Walk now")
+        case .walkDue: (message, note, action) = ("Time for a walk", "You've been sitting for \(clock)", "Start walk")
+        case .walking: (message, note, action) = (clock, "of your \(minutes)-minute walk", "I'm back")
+        case .breakFinished: (message, note, action) = ("Your walk is over", "Away for \(clock)", "I'm back")
+        case .paused: (message, note, action) = (clock, "Paused", "Resume")
         }
         headline.stringValue = message
         detail.stringValue = note
